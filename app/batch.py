@@ -61,6 +61,8 @@ class BatchItem:
     error: str = ""
     verification: Optional[object] = None
     changes: list[Change] = field(default_factory=list)
+    #: Changed from the chat since it was last written ("Update the file").
+    dirty: bool = False
 
     @property
     def name(self) -> str:
@@ -345,6 +347,28 @@ class Batch:
         if progress:
             progress(BatchProgress("Finished", len(done), len(queue)))
         return done
+
+
+def rewrite_item(batch: "Batch", item: BatchItem) -> BatchItem:
+    """Write ONE already-written document again from its (changed) session, to
+    the same output file, through the same process + verify path as the first
+    export. Used by the chat on the results screen."""
+    if item.session is None:
+        raise RuntimeError("this document has no review session to write from")
+    output = item.output_path or batch.output_path_for(item)
+    if batch.mapping_folder:
+        item.session.mapping_folder = batch.mapping_folder
+    _apply_report, report = item.session.process(output)
+    item.output_path = output
+    item.mapping_path = item.session.mapping_file
+    item.verification = report
+    item.changes = summarise_changes(item)
+    item.state = ItemState.DONE
+    item.dirty = False
+    done = [i for i in batch.items if i.state is ItemState.DONE]
+    if done:
+        batch.changes_workbook = write_changes_workbook(done, batch.output_folder)
+    return item
 
 
 def write_changes_workbook(items: list[BatchItem], folder: Optional[str]) -> Optional[str]:

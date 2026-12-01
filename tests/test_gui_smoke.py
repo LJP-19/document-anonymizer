@@ -1074,3 +1074,75 @@ def test_a_find_with_no_matches_says_so(qapp, tmp_path):
     assert "does not appear" in tab._find_dialog.summary.text()
     assert not tab._find_dialog.pseudo_button.isEnabled()
     window.close()
+
+
+# -- 0.45.0: "Ask for a change" ------------------------------------------------------
+
+
+def _wait(qapp, condition, seconds: float = 60.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        if condition():
+            return True
+        time.sleep(0.02)
+    return condition()
+
+
+def _chat(qapp, panel, text: str) -> None:
+    panel.send(text)
+    assert _wait(qapp, lambda: panel.pending is not None and not panel._busy), panel.transcript.toPlainText()
+    assert panel.apply_button.isVisibleTo(panel)
+    panel.apply_button.click()
+    assert _wait(qapp, lambda: not panel._busy)
+
+
+def test_the_chat_changes_a_name_everywhere_and_undoes_it(qapp, tmp_path):
+    window = _window(tmp_path, 1)
+    tab = window.tabs.widget(0)
+    tab.session.decisions.approve_auto_eligible(tab.session.candidates)
+    panel = tab.assistant_panel
+    panel.set_session(tab.session, interpreter=None)
+    before = sorted((t.original, t.replacement) for t in tab.session.plan().targets)
+
+    _chat(qapp, panel, "change all John Smith to Robert Vance")
+    assert {t.replacement for t in tab.session.plan().targets if t.original == "John Smith"} == {"Robert Vance"}
+    assert "Done:" in panel.transcript.toPlainText()
+
+    _chat(qapp, panel, "undo")
+    assert sorted((t.original, t.replacement) for t in tab.session.plan().targets) == before
+    # The same conversation follows the document into final review.
+    tab.set_final_review(True)
+    assert tab._final_column.indexOf(panel) != -1 and panel.isVisibleTo(tab)
+    tab.set_final_review(False)
+    panel.stop()
+    window.close()
+
+
+def test_the_chat_on_the_results_screen_updates_the_written_file(qapp, tmp_path):
+    import pymupdf
+
+    window = _window(tmp_path, 1)
+    tab = window.tabs.widget(0)
+    tab.session.decisions.set_state(tab.session.candidates, DecisionState.ACCEPTED)
+    tab.approve()
+    done = window.batch.process_approved()
+    window._on_processed(done)
+    panel = window.results.assistant_panel
+    panel.set_session(done[0].session, interpreter=None)
+
+    _chat(qapp, panel, "change all John Smith to Robert Vance")
+    assert window.results.update_button.isVisibleTo(window.results), "the file must be offered for rewriting"
+    window.update_written_file()
+    assert _wait(qapp, lambda: not done[0].dirty and window.results.update_button.isEnabled(), 120)
+
+    with pymupdf.open(done[0].output_path) as d:
+        text = " ".join(p.get_text() for p in d)
+        red = " ".join(sp["text"] for p in d for b in p.get_text("dict")["blocks"]
+                       for ln in b.get("lines", []) for sp in ln["spans"] if sp["color"] == 0xFF0000)
+    assert "John Smith" not in text
+    assert "Robert Vance" in red
+    assert done[0].verified
+    panel.stop()
+    window.rewrite_task.stop()
+    window.close()

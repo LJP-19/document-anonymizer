@@ -410,7 +410,14 @@ def test_loading_the_model_installs_an_abort_callback_that_follows_the_stop_flag
     assert installed["ctx"] == 1234
     assert installed["callback"](None) is False
     auditor.request_stop()
-    assert installed["callback"](None) is True
+    # Only a STOPPABLE call (the AI review) is aborted - never the chat's own
+    # interpretation of a request, which runs while no review call is active.
+    assert installed["callback"](None) is False
+    auditor._abortable.set()
+    try:
+        assert installed["callback"](None) is True
+    finally:
+        auditor._abortable.clear()
     assert model._abort_callback is installed["callback"], "it must stay referenced or ctypes frees it"
 
 

@@ -1,3 +1,27 @@
+### What changed in 0.45.0
+
+**Ask for a change, in your own words.** A chat box - "Ask for a change" in the review
+panel, always shown in final review, and on the "What changed" screen after the file is
+written. Examples:
+
+* "change all Jane Roe to John Doe" - every place, and the other ways the same person
+  is written ("Roe" alone becomes "Doe"). You can also name the replacement you see.
+* "black out 512-48-7391", "black out all SSNs", "anonymize Acme Holdings",
+  "don't anonymize Federal"
+* "anonymize all PII on page 3", "remove the anonymization on page 5"
+* "page 4 has a lot of non-PII redacted, fix it" - lists what looks like the form's own
+  text (labels, form words, amounts, line numbers) and restores it
+* "re-check everything" - looks again, and replaces every remaining occurrence of a value
+  already being changed
+* "undo" - reverses the whole last request
+
+Every request first shows what it will change - how many places, on which pages - and
+nothing changes until you press Apply. A change applies to every occurrence unless you
+name pages ("only on page 2"). After the file is written, "Update the file" writes it
+again with your changes and runs the export check. If your wording is unusual and an AI
+model is downloaded, the model only translates the request into one of these same
+actions on your computer; the pages always come from your own words.
+
 ### What changed in 0.44.3
 
 **Skip AI review stops at once, on every machine.** Reported on a Mac with the

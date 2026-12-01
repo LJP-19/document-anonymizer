@@ -69,6 +69,7 @@ from ..session import Status
 from ..version import APP_NAME, __version__
 from . import theme
 from .dialogs import AddPiiDialog, EditDetectionDialog, FindResultsDialog, LeftoversDialog, UnreviewedPrompt
+from .assistant_panel import AssistantPanel
 from .widgets import KEEP, REDACT, DetectionCard, DocumentView, TaskRunner, stop_all_runners
 
 log = logging.getLogger(__name__)
@@ -279,6 +280,22 @@ class DocumentTab(QWidget):
         bulk.addWidget(undo)
         column.addLayout(bulk)
 
+        # 0.45.0: plain-language requests ("change all X to Y", "black out the
+        # SSNs", "page 4 has non-PII redacted, fix it"). One panel per document;
+        # it moves into the final-review sidebar when that is shown.
+        self.ask_button = QPushButton("Ask for a change\u2026")
+        self.ask_button.setCheckable(True)
+        self.ask_button.setToolTip("Type what you want changed, in your own words")
+        self.ask_button.toggled.connect(lambda on: self.assistant_panel.setVisible(on))
+        column.addWidget(self.ask_button)
+        self.assistant_panel = AssistantPanel(side)
+        self.assistant_panel.setVisible(False)
+        self.assistant_panel.setMinimumHeight(200)
+        self.assistant_panel.setMaximumHeight(260)
+        self.assistant_panel.changed.connect(self._after_assistant_change)
+        self._review_column = column
+        column.addWidget(self.assistant_panel)
+
         decide = QHBoxLayout()
         decide.setSpacing(6)
         self.approve_button = QPushButton("Approve for processing")
@@ -329,6 +346,8 @@ class DocumentTab(QWidget):
         self.final_list_layout.addStretch(1)
         self.final_list_area.setWidget(self.final_list_host)
         column.addWidget(self.final_list_area, 1)
+        self._final_column = column
+        self._final_panel_index = column.count()
 
         self.process_here_button = QPushButton("Process \u2192")
         self.process_here_button.setEnabled(False)
@@ -500,6 +519,7 @@ class DocumentTab(QWidget):
         total = self.session.document.page_count
         self.page_spin.setMaximum(max(1, total))
         self.page_total.setText(f"of {total}")
+        self.assistant_panel.set_session(self.session)
         self.rebuild_cards()
         self.rebuild_views()
         fade_in(self)
@@ -790,6 +810,7 @@ class DocumentTab(QWidget):
         self.final_review = enabled
         self.sidebar.setVisible(not enabled)
         self.final_sidebar.setVisible(enabled)
+        self._place_assistant(enabled)
         if enabled:
             self.rebuild_final_list()
         self.right_canvas.set_badges(enabled)
@@ -1092,6 +1113,23 @@ class DocumentTab(QWidget):
             box.exec()
             return False
 
+    def _place_assistant(self, final: bool) -> None:
+        """The chat keeps its conversation (and its undo) across both sidebars."""
+        panel = self.assistant_panel
+        if final:
+            if self._final_column.indexOf(panel) == -1:
+                self._final_column.insertWidget(self._final_panel_index, panel)
+            panel.setVisible(True)
+        else:
+            if self._review_column.indexOf(panel) == -1:
+                index = self._review_column.indexOf(self.ask_button) + 1
+                self._review_column.insertWidget(index, panel)
+            panel.setVisible(self.ask_button.isChecked())
+
+    def _after_assistant_change(self) -> None:
+        self._after_decision()
+        self.changed.emit()
+
     def _after_decision(self) -> None:
         """Refresh everything a decision can change.
 
@@ -1234,6 +1272,7 @@ class DocumentTab(QWidget):
         stop_all_animations()
         self.original_task.stop()
         self.preview_task.stop()
+        self.assistant_panel.stop()
 
 
 class ResultsView(QWidget):
@@ -1276,6 +1315,23 @@ class ResultsView(QWidget):
         self.summary.setObjectName("CardMeta")
         self.summary.setWordWrap(True)
         column.addWidget(self.summary)
+
+        # 0.45.0: ask for changes to the written document in plain words. A
+        # change is applied to the review session; "Update the file" rewrites
+        # the PDF (and its export check) from it.
+        self.assistant_panel = AssistantPanel(
+            left, intro="The document is written. Ask for any change - \u201cchange all Jane Roe to "
+                        "John Doe\u201d, \u201cremove the anonymization on page 5\u201d, \u201cre-check "
+                        "everything\u201d - then press Update the file.")
+        self.assistant_panel.setMinimumHeight(240)
+        self.assistant_panel.changed.connect(self._on_assistant_change)
+        column.addWidget(self.assistant_panel, 1)
+        self.update_button = QPushButton("Update the file")
+        self.update_button.setObjectName("Primary")
+        self.update_button.setVisible(False)
+        self.update_button.setToolTip("Write the document again with the changes from the chat, and verify it")
+        column.addWidget(self.update_button)
+        self._current = -1
 
         buttons = QHBoxLayout()
         buttons.setSpacing(6)
@@ -1323,12 +1379,27 @@ class ResultsView(QWidget):
             self.select(0)
         fade_in(self)
 
+    def _on_assistant_change(self) -> None:
+        item = self.current_item()
+        if item is not None:
+            item.dirty = True
+            self.update_button.setVisible(True)
+            self.update_button.setText(f"Update the file \u2014 {item.name[:28]}")
+
+    def current_item(self):
+        return self.items[self._current] if 0 <= self._current < len(self.items) else None
+
     def select(self, index: int) -> None:
         if not (0 <= index < len(self.items)):
             return
         for position, button in enumerate(self.doc_buttons):
             button.setChecked(position == index)
         item = self.items[index]
+        self._current = index
+        self.assistant_panel.set_session(item.session)
+        self.update_button.setVisible(bool(getattr(item, "dirty", False)))
+        if getattr(item, "dirty", False):
+            self.update_button.setText(f"Update the file \u2014 {item.name[:28]}")
 
         self.table.setRowCount(len(item.changes))
         for row, change in enumerate(item.changes):
@@ -1454,6 +1525,8 @@ class MainWindow(QMainWindow):
         self.results = ResultsView()
         self.results.open_folder_button.clicked.connect(self.open_output_folder)
         self.results.start_over_button.clicked.connect(self.start_over)
+        self.results.update_button.clicked.connect(lambda _checked=False: self.update_written_file())
+        self.rewrite_task = TaskRunner(self)
 
         self.processing = ProcessingView()
         self.processing.cancel_button.clicked.connect(self.cancel)
@@ -2095,6 +2168,38 @@ class MainWindow(QMainWindow):
         self.process_button.setEnabled(True)
         self._set_status(Status.EXPORT_FAILED, message)
         QMessageBox.critical(self, "Processing failed", message)
+
+    def update_written_file(self) -> None:
+        """Write the selected document again with the chat's changes, and verify it."""
+        from ..batch import rewrite_item
+
+        item = self.results.current_item()
+        if item is None or item.session is None:
+            return
+        self.results.update_button.setEnabled(False)
+        self.results.update_button.setText("Writing and verifying\u2026")
+        self._set_status(Status.PROCESSING, f"Writing {item.name} again")
+
+        def done(updated) -> None:
+            self.results.update_button.setEnabled(True)
+            self.results.update_button.setVisible(False)
+            self.results.show_results(self.batch.items, self.batch.output_folder)
+            self.results.select(self.results.items.index(updated) if updated in self.results.items else 0)
+            if updated.verified:
+                self._set_status(Status.VERIFIED, f"{updated.name} updated and verified")
+            else:
+                self._set_status(Status.VERIFICATION_FAILED, f"{updated.name} updated but did not pass verification")
+            self.results.assistant_panel._say(
+                "The file was written again" + (" and passed the export check." if updated.verified
+                                                 else " but did NOT pass the export check - see the status."))
+
+        def failed(message: str) -> None:
+            self.results.update_button.setEnabled(True)
+            self.results.update_button.setText(f"Update the file \u2014 {item.name[:28]}")
+            self._set_status(Status.EXPORT_FAILED, message)
+            QMessageBox.critical(self, "Could not write the file", message)
+
+        self.rewrite_task.run(lambda: rewrite_item(self.batch, item), done, failed)
 
     def cancel(self) -> None:
         self.batch.cancel()

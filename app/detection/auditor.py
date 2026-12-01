@@ -420,7 +420,7 @@ class LlmAuditor:
         try:
             import llama_cpp
 
-            self._abort_callback = llama_cpp.ggml_abort_callback(lambda _data: _stop.is_set())
+            self._abort_callback = llama_cpp.ggml_abort_callback(lambda _data: _stop.is_set() and _abortable.is_set())
             llama_cpp.llama_set_abort_callback(self._llm._ctx.ctx, self._abort_callback, None)
         except Exception:  # noqa: BLE001 - degrade to "stop between calls", never fail the load
             self._abort_callback = None
@@ -1069,6 +1069,9 @@ AUDIT_PHASE_SECONDS = float("inf")
 ADJUDICATE_PHASE_SECONDS = float("inf")
 
 _stop = threading.Event()
+#: Set while a STOPPABLE call is inside the model, so Skip never aborts the
+#: chat's own (unstoppable) interpretation of a request.
+_abortable = threading.Event()
 _progress_listener = None
 
 
@@ -1125,8 +1128,9 @@ _MODEL_LOCK = threading.Lock()
 _STOP_POLL_SECONDS = 0.1
 
 
-def _chat(auditor, **kwargs):
-    """Every model call goes through here. An abort caused by Skip becomes
+def _chat(auditor, stoppable: bool = True, **kwargs):
+    """Every model call goes through here. `stoppable=False` (the chat's own
+    interpretation of a request) is not tied to the analysis Skip button. An abort caused by Skip becomes
     AnalysisStopped; any OTHER failure is left alone (a real error must not be
     mistaken for the user's request).
 
@@ -1147,13 +1151,18 @@ def _chat(auditor, **kwargs):
     def call() -> None:
         with _MODEL_LOCK:
             try:
-                if _stop.is_set() and "acquired_late" in outcome:
+                if stoppable and _stop.is_set() and "acquired_late" in outcome:
                     # Skipped while waiting for an abandoned call: never start.
                     raise AnalysisStopped()
-                outcome["result"] = llm.create_chat_completion(**kwargs)
+                if stoppable:
+                    _abortable.set()
+                try:
+                    outcome["result"] = llm.create_chat_completion(**kwargs)
+                finally:
+                    _abortable.clear()
             except BaseException as exc:  # noqa: BLE001 - handed to the caller
                 outcome["error"] = exc
-                if isinstance(exc, RuntimeError) and _stop.is_set():
+                if isinstance(exc, RuntimeError) and stoppable and _stop.is_set():
                     try:
                         # The aborted call may have left the model mid-evaluation;
                         # start the next one from a clean slate.
@@ -1168,7 +1177,7 @@ def _chat(auditor, **kwargs):
     worker = threading.Thread(target=call, name="ai-model-call", daemon=True)
     worker.start()
     while not done.wait(_STOP_POLL_SECONDS):
-        if _stop.is_set():
+        if stoppable and _stop.is_set():
             log.info("Skip pressed: not waiting for the model call in progress")
             raise AnalysisStopped()
     error = outcome.get("error")
@@ -1176,7 +1185,7 @@ def _chat(auditor, **kwargs):
         return outcome["result"]
     if isinstance(error, AnalysisStopped):
         raise AnalysisStopped()
-    if isinstance(error, RuntimeError) and _stop.is_set():
+    if isinstance(error, RuntimeError) and stoppable and _stop.is_set():
         raise AnalysisStopped() from error
     raise error
 

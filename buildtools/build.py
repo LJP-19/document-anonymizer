@@ -133,6 +133,11 @@ HIDDEN_IMPORTS = [
     "pymupdf",
     "yaml",
     "app.ui.main_window",
+    # 0.45.0 "Ask for a change": imported only when a document opens.
+    "app.assistant",
+    "app.assistant.commands",
+    "app.assistant.llm_intent",
+    "app.ui.assistant_panel",
 ]
 
 

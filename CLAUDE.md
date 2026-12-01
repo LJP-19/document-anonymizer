@@ -2907,3 +2907,36 @@ Tests (`tests/test_ai_never_holds_sure_pii.py`, a "deaf" model that ignores the
 abort): Skip returns in < 3 s, the whole analysis keeps every automatic redaction,
 and a later call waits for the abandoned one. Mutation-checked: the old `_chat` fails
 both Skip tests. Never call `create_chat_completion` anywhere but `_chat`.
+
+
+## 0.45.0: Ask for a change (app/assistant/, app/ui/assistant_panel.py)
+
+Owner's request: chat-style changes after output ("change all X to John Doe",
+"blackout this", "remove the anonymization on page N", "anonymize all PII on page N",
+"re-check", "page N has non-PII redacted, fix it"), consistent and applied to every
+instance unless the request names pages.
+- `commands.parse` is DETERMINISTIC (rules, case-insensitive, offline). Only a request
+  no rule understands goes to `llm_intent.model_interpreter` (the downloaded model,
+  grammar-constrained JSON, `_chat(stoppable=False)`), which may only produce one of the
+  same Commands. `command_from_json` refuses a value or replacement the person did not
+  write, and takes PAGES ONLY FROM THE REQUEST via `_parse_pages` - the real 1.5B model
+  added "page 1, only" to a request naming no page. Never let the model decide pages.
+- Nothing is applied without a `Proposal` shown first (summary, details, warning);
+  `Assistant._run` snapshots candidates, decisions, reviewed set and the registry, so
+  one request = one undo, and a failure mid-apply rolls back.
+- It uses the review operations (add_manual_text-style candidates, apply_to_entity,
+  set_state) - no second transformation path. Page-limited changes PIN the current
+  replacement of the same value on other pages (build_plan writes an override into the
+  registry, which would otherwise carry the new text everywhere).
+- A request naming pages is the person's newest word there: it covers their earlier
+  keeps on those pages; without pages, USER_KEPT stands.
+- fix_non_pii never touches MANUAL or USER_* decisions; it restores applied values that
+  are protected form text, in the form typeface, amounts, line numbers, only form words,
+  or model-only with no label.
+- The Skip button never aborts the chat's own model call: the abort callback fires only
+  while `_abortable` is set (stoppable calls).
+- Results screen: `batch.rewrite_item` writes the same output again via session.process
+  (export check included) and refreshes the changes workbook.
+- Self-test applies a chat change inside the frozen app and re-verifies.
+Tests: tests/test_assistant.py (parsing, every action on a fictional 2-page return, undo,
+written file, model validation), 2 GUI tests in test_gui_smoke.py.

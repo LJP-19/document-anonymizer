@@ -185,7 +185,7 @@ def _self_test() -> int:
                 _out(f"FAIL: end-to-end document: {problem}")
             result_path.write_text("\n".join(lines), encoding="utf-8")
             return 1
-        _out("  End-to-end document (apply to all, one replacement per value, export check): OK")
+        _out("  End-to-end document (apply to all, one replacement per value, export check, chat change): OK")
     except Exception as exc:  # noqa: BLE001
         _out(f"FAIL: end-to-end document: {type(exc).__name__}: {exc}")
         _out(traceback.format_exc())
@@ -248,6 +248,28 @@ def _self_test_document() -> list[str]:
         replacements = {t.replacement for t in plan.targets if t.original == ssn}
         if len(replacements) != 1:
             problems.append(f"the SSN got {len(replacements)} different replacements")
+
+        if session.mapping_file and os.path.exists(session.mapping_file):
+            os.remove(session.mapping_file)   # fictional; leave nothing behind
+
+        # 0.45.0: "Ask for a change" inside the shipped app - a plain-language
+        # request applied everywhere, and the file written again and verified.
+        from .assistant import Assistant
+
+        proposal = Assistant(session).propose(f"change all {name} to John Doe")
+        if proposal.apply is None:
+            problems.append("the chat did not understand a change request")
+        else:
+            proposal.apply()
+            again = os.path.join(tmp, "self_test_chat.pdf")
+            _apply, report = session.process(again)
+            if not report.passed:
+                problems.append("export check failed after a chat change")
+            with PDF_LOCK:
+                with pymupdf.open(again) as d:
+                    chat_pages = [d[0].get_text(), d[1].get_text()]
+            if "John Doe" not in chat_pages[1] or "Torvin" in "".join(chat_pages):
+                problems.append("a chat change was not applied to every page")
         if session.mapping_file and os.path.exists(session.mapping_file):
             os.remove(session.mapping_file)   # fictional; leave nothing behind
     return problems
