@@ -286,18 +286,12 @@ class DocumentTab(QWidget):
         # 0.45.0: plain-language requests ("change all X to Y", "black out the
         # SSNs", "page 4 has non-PII redacted, fix it"). One panel per document;
         # it moves into the final-review sidebar when that is shown.
-        self.ask_button = QPushButton("Ask for a change\u2026")
-        self.ask_button.setCheckable(True)
-        self.ask_button.setToolTip("Type what you want changed, in your own words")
-        self.ask_button.toggled.connect(lambda on: motion.reveal(self.assistant_panel, on, 230))
-        column.addWidget(self.ask_button)
-        self.assistant_panel = AssistantPanel(side)
-        self.assistant_panel.setVisible(False)
-        self.assistant_panel.setMinimumHeight(200)
-        self.assistant_panel.setMaximumHeight(230)
+        # The panel is its own header bar: click it to minimise or open.
+        self.assistant_panel = AssistantPanel(side, body_height=210)
         self.assistant_panel.changed.connect(self._after_assistant_change)
         self._review_column = column
         column.addWidget(self.assistant_panel)
+        self._review_panel_index = column.indexOf(self.assistant_panel)
 
         decide = QHBoxLayout()
         decide.setSpacing(6)
@@ -1124,12 +1118,9 @@ class DocumentTab(QWidget):
         if final:
             if self._final_column.indexOf(panel) == -1:
                 self._final_column.insertWidget(self._final_panel_index, panel)
-            panel.setVisible(True)
-        else:
-            if self._review_column.indexOf(panel) == -1:
-                index = self._review_column.indexOf(self.ask_button) + 1
-                self._review_column.insertWidget(index, panel)
-            panel.setVisible(self.ask_button.isChecked())
+        elif self._review_column.indexOf(panel) == -1:
+            self._review_column.insertWidget(self._review_panel_index, panel)
+        panel.setVisible(True)
 
     def _after_assistant_change(self) -> None:
         self._after_decision()
@@ -1327,12 +1318,11 @@ class ResultsView(QWidget):
         # change is applied to the review session; "Update the file" rewrites
         # the PDF (and its export check) from it.
         self.assistant_panel = AssistantPanel(
-            left, intro="The document is written. Ask for any change - \u201cchange all Jane Roe to "
+            left, body_height=260, intro="The document is written. Ask for any change - \u201cchange all Jane Roe to "
                         "John Doe\u201d, \u201cremove the anonymization on page 5\u201d, \u201cre-check "
                         "everything\u201d - then press Update the file.")
-        self.assistant_panel.setMinimumHeight(240)
         self.assistant_panel.changed.connect(self._on_assistant_change)
-        column.addWidget(self.assistant_panel, 1)
+        column.addWidget(self.assistant_panel)
         self.update_button = QPushButton("Update the file")
         self.update_button.setObjectName("Primary")
         self.update_button.setVisible(False)

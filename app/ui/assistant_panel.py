@@ -1,10 +1,15 @@
-"""The "Ask for a change" chat box (0.45.0).
+"""The "Ask for a change" chat (0.45.0; one header bar + bubbles in 0.45.1).
 
 Type a request in plain words; the panel shows what it will change, and nothing is
 applied until Apply is pressed. Understanding and changes run off the window's
 thread (a request may consult the local AI model, a re-check re-scans the
 document), and the panel never touches the document itself - it goes through
 app.assistant, which uses the same operations as the review buttons.
+
+Layout: ONE header bar (click to minimise / open, remembered), the conversation as
+chat bubbles on the panel's own background, and ONE input box. The conversation
+used to be drawn like a text box, with grey example text that read as a
+placeholder - which looked like a second place to type.
 """
 
 from __future__ import annotations
@@ -12,10 +17,10 @@ from __future__ import annotations
 import html
 from typing import Callable, Optional
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QTextBrowser,
@@ -26,7 +31,17 @@ from PySide6.QtWidgets import (
 from . import theme
 from .widgets import TaskRunner
 
-PLACEHOLDER = "e.g. change all Jane Roe to John Doe · black out all SSNs · undo"
+PLACEHOLDER = "Type a request, e.g. change all Jane Roe to John Doe"
+TITLE = "Ask for a change"
+
+
+def _saved_collapsed() -> bool:
+    try:
+        from .. import settings
+
+        return bool(settings.get("chat_collapsed", False))
+    except Exception:  # noqa: BLE001 - a preference, never fatal
+        return False
 
 
 class AssistantPanel(QWidget):
@@ -35,29 +50,42 @@ class AssistantPanel(QWidget):
     #: A request was applied: the owner refreshes its lists and previews.
     changed = Signal()
 
-    def __init__(self, parent: Optional[QWidget] = None, intro: str = ""):
+    def __init__(self, parent: Optional[QWidget] = None, intro: str = "", body_height: int = 220):
         super().__init__(parent)
         self.assistant = None
         self.pending = None
         self._busy = False
+        self.body_height = body_height
         self.task = TaskRunner(self)
 
-        column = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        # One bar: the title and the minimise arrow. Click anywhere on it.
+        self.header = QPushButton()
+        self.header.setObjectName("ChatHeader")
+        self.header.setCursor(Qt.PointingHandCursor)
+        self.header.clicked.connect(lambda _checked=False: self.set_collapsed(not self.collapsed))
+        outer.addWidget(self.header)
+
+        self.body = QWidget()
+        column = QVBoxLayout(self.body)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
-
-        heading = QLabel("Ask for a change")
-        heading.setObjectName("DocTitle")
-        column.addWidget(heading)
+        outer.addWidget(self.body)
 
         self.transcript = QTextBrowser()
-        self.transcript.setOpenExternalLinks(False)
-        self.transcript.setMinimumHeight(70)
         self.transcript.setObjectName("ChatTranscript")
+        self.transcript.setOpenExternalLinks(False)
+        self.transcript.setFrameShape(QFrame.NoFrame)
+        self.transcript.setFocusPolicy(Qt.NoFocus)
+        self.transcript.setMinimumHeight(60)
         column.addWidget(self.transcript, 1)
         self._say(intro or "Tell me what to change in this document - for example "
-                  "“change all Jane Roe to John Doe” or “page 4 has non-PII redacted, fix it”. "
-                  "Type “help” for more. You see what will change before anything is applied.")
+                  "“change all Jane Roe to John Doe” or “page 4 has non-PII redacted, "
+                  "fix it”. Type “help” for more. You see what will change before "
+                  "anything is applied.")
 
         actions = QHBoxLayout()
         actions.setSpacing(6)
@@ -77,10 +105,39 @@ class AssistantPanel(QWidget):
         self.input.setPlaceholderText(PLACEHOLDER)
         self.input.returnPressed.connect(self.send)
         self.send_button = QPushButton("Send")
+        self.send_button.setObjectName("Primary")
         self.send_button.clicked.connect(lambda _checked=False: self.send())
         row.addWidget(self.input, 1)
         row.addWidget(self.send_button)
         column.addLayout(row)
+
+        self.collapsed = False
+        self.body.setMaximumHeight(self.body_height)
+        self.set_collapsed(_saved_collapsed(), animate=False, remember=False)
+
+    # -- minimise ------------------------------------------------------------------
+
+    def set_collapsed(self, collapsed: bool, animate: bool = True, remember: bool = True) -> None:
+        """Fold the chat down to its header bar, or open it again."""
+        from . import motion
+
+        self.collapsed = bool(collapsed)
+        self.header.setText(("▸  " if self.collapsed else "▾  ") + TITLE)
+        self.header.setToolTip("Open the chat" if self.collapsed else "Minimise the chat")
+        if animate and self.isVisible():
+            motion.reveal(self.body, not self.collapsed, self.body_height)
+        else:
+            self.body.setMaximumHeight(self.body_height)
+            self.body.setVisible(not self.collapsed)
+        if not self.collapsed and animate:
+            self.input.setFocus()
+        if remember:
+            try:
+                from .. import settings
+
+                settings.put("chat_collapsed", self.collapsed)
+            except Exception:  # noqa: BLE001 - a preference, never fatal
+                pass
 
     # -- wiring --------------------------------------------------------------------
 
@@ -103,17 +160,26 @@ class AssistantPanel(QWidget):
     # -- conversation --------------------------------------------------------------
 
     def _say(self, text: str, who: str = "app", warning: str = "", details=()) -> None:
-        colour = theme.TEXT if who == "you" else theme.TEXT_DIM
+        """One chat bubble: yours on the right in the accent tint, the app's on the left."""
         body = html.escape(text).replace("\n", "<br>")
-        if who == "you":
-            block = f"<p style='margin:6px 0'><b>You:</b> {body}</p>"
-        else:
-            block = f"<p style='margin:6px 0; color:{colour}'>{body}</p>"
         for d in details:
-            block += f"<p style='margin:0 0 0 12px; color:{theme.TEXT_DIM}'>• {html.escape(str(d))}</p>"
+            body += f"<br><span style='color:{theme.TEXT_DIM}'>• {html.escape(str(d))}</span>"
         if warning:
-            block += f"<p style='margin:2px 0 6px 0; color:{theme.WARN}'>⚠ {html.escape(warning)}</p>"
-        self.transcript.append(block)
+            body += f"<br><span style='color:{theme.WARN}'>⚠ {html.escape(warning)}</span>"
+        if who == "you":
+            colour, left, right = theme.rgba(theme.ACCENT, 0.22), "18%", ""
+        else:
+            colour, left, right = theme.SURFACE_3, "", "12%"
+        spacer_l = f"<td width='{left}'></td>" if left else ""
+        spacer_r = f"<td width='{right}'></td>" if right else ""
+        align = "right" if who == "you" else "left"
+        bubble = (
+            f"<table width='100%' cellspacing='0' cellpadding='0' style='margin-top:6px'><tr>{spacer_l}"
+            f"<td align='{align}'><table cellspacing='0' cellpadding='8' "
+            f"style='background-color:{colour};'><tr><td style='color:{theme.TEXT}'>{body}</td></tr>"
+            f"</table></td>{spacer_r}</tr></table>"
+        )
+        self.transcript.append(bubble)
         bar = self.transcript.verticalScrollBar()
         bar.setValue(bar.maximum())
 
@@ -137,6 +203,8 @@ class AssistantPanel(QWidget):
         text = (text if text is not None else self.input.text()).strip()
         if not text or self._busy:
             return
+        if self.collapsed:
+            self.set_collapsed(False)
         self.input.clear()
         self._say(text, who="you")
         if self.assistant is None:

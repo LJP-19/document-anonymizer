@@ -267,12 +267,16 @@ QPushButton#ThemeToggle {{
     color: {TEXT_DIM};
 }}
 QPushButton#ThemeToggle:hover {{ border-color: {ACCENT}; color: {ACCENT}; background: {SURFACE_3}; }}
-QTextBrowser#ChatTranscript {{
+QTextBrowser#ChatTranscript {{ background: transparent; border: none; padding: 0; }}
+QPushButton#ChatHeader {{
+    text-align: left;
+    font-weight: 600;
+    padding: 8px 12px;
     background: {SURFACE_2};
     border: 1px solid {BORDER};
     border-radius: 10px;
-    padding: 6px 8px;
 }}
+QPushButton#ChatHeader:hover {{ border-color: {ACCENT}; background: {SURFACE_3}; }}
 QPushButton:focus, QLineEdit:focus {{ outline: none; }}
 """
     sheet += f"""

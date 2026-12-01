@@ -1103,6 +1103,7 @@ def test_the_chat_changes_a_name_everywhere_and_undoes_it(qapp, tmp_path):
     tab.session.decisions.approve_auto_eligible(tab.session.candidates)
     panel = tab.assistant_panel
     panel.set_session(tab.session, interpreter=None)
+    panel.set_collapsed(False, animate=False, remember=False)
     before = sorted((t.original, t.replacement) for t in tab.session.plan().targets)
 
     _chat(qapp, panel, "change all John Smith to Robert Vance")
@@ -1130,6 +1131,7 @@ def test_the_chat_on_the_results_screen_updates_the_written_file(qapp, tmp_path)
     window._on_processed(done)
     panel = window.results.assistant_panel
     panel.set_session(done[0].session, interpreter=None)
+    panel.set_collapsed(False, animate=False, remember=False)
 
     _chat(qapp, panel, "change all John Smith to Robert Vance")
     assert window.results.update_button.isVisibleTo(window.results), "the file must be offered for rewriting"
@@ -1145,4 +1147,23 @@ def test_the_chat_on_the_results_screen_updates_the_written_file(qapp, tmp_path)
     assert done[0].verified
     panel.stop()
     window.rewrite_task.stop()
+    window.close()
+
+
+def test_the_chat_minimises_to_one_bar_and_has_one_input(qapp, tmp_path):
+    from PySide6.QtWidgets import QLineEdit, QTextEdit
+
+    window = _window(tmp_path, 1)
+    panel = window.tabs.widget(0).assistant_panel
+    panel.set_collapsed(False, animate=False, remember=False)
+    # Exactly one place to type; the conversation is read-only and takes no focus.
+    assert len(panel.findChildren(QLineEdit)) == 1
+    assert all(t.isReadOnly() for t in panel.findChildren(QTextEdit))
+    panel.set_collapsed(True, animate=False, remember=False)
+    assert panel.header.isVisibleTo(panel) and not panel.body.isVisibleTo(panel)
+    # Sending from a minimised chat opens it again.
+    panel.set_session(window.tabs.widget(0).session, interpreter=None)
+    panel.send("help")
+    assert not panel.collapsed
+    panel.stop()
     window.close()

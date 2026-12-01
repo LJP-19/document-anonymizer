@@ -9,6 +9,12 @@ review cross-fade instead of snapping; the "Ask for a change" panel slides open 
 a card glows briefly when you decide it; fades are a little softer. Slightly rounder
 corners throughout.
 
+**The chat is minimisable and has one input box.** "Ask for a change" is now a single
+bar: click it to fold the chat away or open it again (remembered). The conversation is
+shown as chat bubbles - yours on the right, the app's on the left - instead of a bordered
+box that looked like a second place to type; the only place to type is the box at the
+bottom. Typing while it is folded opens it.
+
 **Fixed:** in a shorter window (or with the chat open) the review cards could be squeezed
 until their Redact / Keep / Edit buttons were cut off. The list now scrolls instead.
 

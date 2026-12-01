@@ -2957,3 +2957,7 @@ written file, model validation), 2 GUI tests in test_gui_smoke.py.
   Stack changes go through `MainWindow._show_page`.
 - DetectionCard has NO fixed minimum height: an explicit minimum overrides the size hint
   and squeezed cards until their buttons were clipped.
+- The chat (assistant_panel.py) is ONE header bar (QPushButton#ChatHeader, click to
+  minimise/open, saved as settings "chat_collapsed") + a borderless bubble transcript +
+  ONE QLineEdit. The owner read the old bordered transcript with grey intro text as a
+  second input field; a test pins "exactly one QLineEdit, transcript read-only".
