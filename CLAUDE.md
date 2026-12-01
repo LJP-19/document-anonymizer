@@ -2940,3 +2940,20 @@ instance unless the request names pages.
 - Self-test applies a chat change inside the frozen app and re-verifies.
 Tests: tests/test_assistant.py (parsing, every action on a fictional 2-page return, undo,
 written file, model validation), 2 GUI tests in test_gui_smoke.py.
+
+
+## 0.45.1: light/dark mode and motion (app/ui/theme.py, app/ui/motion.py)
+
+- theme.py holds two PALETTES; `set_mode()` rewrites the module-global tokens (BG, TEXT,
+  ACCENT ... TYPE_COLORS) and rebuilds STYLESHEET. Widgets must read `theme.X` when they
+  style/paint (never copy a token at import), or a switch will not reach them.
+  `MainWindow._restyle` re-applies the sheet, the status pill and every tab's cards.
+  Saved as settings "theme"; unset = the system's scheme (Qt 6.5+), else dark.
+  The page canvas highlight colours (HL_*) and the PDF's red replacement text are the same
+  in both modes - the page is white paper either way, and red is a verified signal.
+- motion.py: `crossfade` (snapshot overlay faded out - needs nothing from the children and
+  leaves no effect on them), `reveal` (maximumHeight), `glow` (drop shadow; never replaces
+  an existing graphics effect). All registered and stopped by `stop_all_animations`.
+  Stack changes go through `MainWindow._show_page`.
+- DetectionCard has NO fixed minimum height: an explicit minimum overrides the size hint
+  and squeezed cards until their buttons were clipped.

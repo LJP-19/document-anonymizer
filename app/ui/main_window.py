@@ -69,6 +69,7 @@ from ..session import Status
 from ..version import APP_NAME, __version__
 from . import theme
 from .dialogs import AddPiiDialog, EditDetectionDialog, FindResultsDialog, LeftoversDialog, UnreviewedPrompt
+from . import motion
 from .assistant_panel import AssistantPanel
 from .widgets import KEEP, REDACT, DetectionCard, DocumentView, TaskRunner, stop_all_runners
 
@@ -112,6 +113,7 @@ def stop_all_animations() -> None:
                 animation.stop()
         except (RuntimeError, ReferenceError):
             pass
+    motion.stop_all()
 
 
 def slide_in(widget: QWidget, distance: int = 14, duration: int = 190) -> None:
@@ -132,6 +134,7 @@ def flash(widget: QWidget, colour: str, duration: int = 420) -> None:
     """Briefly tint a widget so a decision is visibly acknowledged."""
     if not shiboken6.isValid(widget):
         return
+    motion.glow(widget, colour)
     original = widget.styleSheet()
     widget.setStyleSheet(original + f"\n#Card {{ border-color: {colour}; }}")
     QTimer.singleShot(
@@ -140,7 +143,7 @@ def flash(widget: QWidget, colour: str, duration: int = 420) -> None:
     )
 
 
-def fade_in(widget: QWidget, duration: int = 180) -> None:
+def fade_in(widget: QWidget, duration: int = 230) -> None:
     """A short fade so panels appear rather than snap into place.
 
     A fade already running is stopped and cleared first. Restarting one on top
@@ -286,12 +289,12 @@ class DocumentTab(QWidget):
         self.ask_button = QPushButton("Ask for a change\u2026")
         self.ask_button.setCheckable(True)
         self.ask_button.setToolTip("Type what you want changed, in your own words")
-        self.ask_button.toggled.connect(lambda on: self.assistant_panel.setVisible(on))
+        self.ask_button.toggled.connect(lambda on: motion.reveal(self.assistant_panel, on, 230))
         column.addWidget(self.ask_button)
         self.assistant_panel = AssistantPanel(side)
         self.assistant_panel.setVisible(False)
         self.assistant_panel.setMinimumHeight(200)
-        self.assistant_panel.setMaximumHeight(260)
+        self.assistant_panel.setMaximumHeight(230)
         self.assistant_panel.changed.connect(self._after_assistant_change)
         self._review_column = column
         column.addWidget(self.assistant_panel)
@@ -807,6 +810,8 @@ class DocumentTab(QWidget):
         The detection list steps aside. What is left is the document as it will
         be written, with an x on every change, plus search, draw and add.
         """
+        if enabled != getattr(self, "final_review", False):
+            motion.crossfade(self)
         self.final_review = enabled
         self.sidebar.setVisible(not enabled)
         self.final_sidebar.setVisible(enabled)
@@ -1170,6 +1175,8 @@ class DocumentTab(QWidget):
     # -- rendering ---------------------------------------------------------
 
     def set_view(self, mode: str) -> None:
+        if mode != self.view_mode:
+            motion.crossfade(self.left_canvas.parentWidget())
         self.view_mode = mode
         self.rebuild_views()
 
@@ -1485,6 +1492,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1620, 1000)
+        theme.set_mode(theme.preferred_mode())
         self.setStyleSheet(theme.STYLESHEET)
         if ICON_PATH.exists():
             self.setWindowIcon(QIcon(str(ICON_PATH)))
@@ -1542,6 +1550,44 @@ class MainWindow(QMainWindow):
         column.addWidget(self._queue())
         self.setCentralWidget(root)
 
+    def _show_page(self, widget: QWidget) -> None:
+        """Switch the main area with a cross-fade instead of a snap."""
+        if self.stack.currentWidget() is not widget:
+            motion.crossfade(self.stack)
+        self.stack.setCurrentWidget(widget)
+
+    # -- light / dark ------------------------------------------------------
+
+    def _theme_icon(self) -> str:
+        return "\u263c" if theme.MODE == "dark" else "\u263e"
+
+    def toggle_theme(self) -> None:
+        """Switch light/dark, remember it, and restyle in place (cross-faded)."""
+        from .. import settings
+
+        new = "light" if theme.MODE == "dark" else "dark"
+        motion.crossfade(self, 300)
+        theme.set_mode(new)
+        try:
+            settings.put("theme", new)
+        except OSError:
+            logging.getLogger(__name__).exception("could not save the theme")
+        self._restyle()
+
+    def _restyle(self) -> None:
+        self.setStyleSheet(theme.STYLESHEET)
+        self.theme_button.setText(self._theme_icon())
+        self.theme_button.setToolTip(
+            "Switch to light mode" if theme.MODE == "dark" else "Switch to dark mode")
+        self._set_status(getattr(self, "_last_status", Status.IDLE))
+        for index in range(self.tabs.count()):
+            tab = self.tabs.widget(index)
+            if isinstance(tab, DocumentTab) and tab.session is not None:
+                tab.rebuild_cards()
+                tab.draw_overlays()
+                if getattr(tab, "final_review", False):
+                    tab.rebuild_final_list()
+
     def _header(self) -> QWidget:
         header = QWidget()
         header.setObjectName("Header")
@@ -1570,6 +1616,15 @@ class MainWindow(QMainWindow):
         self.status_pill = QLabel(Status.IDLE)
         self.status_pill.setObjectName("StatusPill")
         row.addWidget(self.status_pill)
+
+        # 0.45.0: light / dark, saved between sessions.
+        self.theme_button = QPushButton(self._theme_icon())
+        self.theme_button.setObjectName("ThemeToggle")
+        self.theme_button.setFixedSize(36, 36)
+        self.theme_button.setCursor(Qt.PointingHandCursor)
+        self.theme_button.setToolTip("Switch to light mode" if theme.MODE == "dark" else "Switch to dark mode")
+        self.theme_button.clicked.connect(lambda _checked=False: self.toggle_theme())
+        row.addWidget(self.theme_button)
         return header
 
     def _folders(self) -> QWidget:
@@ -1782,6 +1837,7 @@ class MainWindow(QMainWindow):
     # -- status ------------------------------------------------------------
 
     def _set_status(self, status: str, detail: str = "") -> None:
+        self._last_status = status
         self.status_pill.setText(status)
         colour = {
             Status.NEEDS_REVIEW: theme.WARN,
@@ -1827,7 +1883,7 @@ class MainWindow(QMainWindow):
             self.tabs.setTabToolTip(index, item.source_path)
             self.tabs_by_item[item.source_path] = tab
         if self.tabs.count():
-            self.stack.setCurrentWidget(self.tabs)
+            self._show_page(self.tabs)
         self._refresh_queue()
         self.analyse_next()
 
@@ -1966,7 +2022,7 @@ class MainWindow(QMainWindow):
             self.tabs_by_item.pop(tab.item.source_path, None)
         self.tabs.removeTab(index)
         if self.tabs.count() == 0:
-            self.stack.setCurrentWidget(self.empty)
+            self._show_page(self.empty)
         self._refresh_queue()
 
     def _clear_focus(self) -> None:
@@ -2062,7 +2118,7 @@ class MainWindow(QMainWindow):
             index = self.tabs.indexOf(first)
             if index >= 0:
                 self.tabs.setCurrentIndex(index)
-            self.stack.setCurrentWidget(self.tabs)
+            self._show_page(self.tabs)
             first.set_final_review(True)
             return
 
@@ -2082,7 +2138,7 @@ class MainWindow(QMainWindow):
             if prompt.exec() != QDialog.DialogCode.Accepted:
                 return
             if prompt.choice == prompt.KEEP_REVIEWING:
-                self.stack.setCurrentWidget(self.tabs)
+                self._show_page(self.tabs)
                 return
             if prompt.choice == prompt.PROCESS_REVIEWED:
                 if not reviewed:
@@ -2108,7 +2164,7 @@ class MainWindow(QMainWindow):
         )
         self.processing.status_line.setText("Starting\u2026")
         self.processing.detail.setText("")
-        self.stack.setCurrentWidget(self.processing)
+        self._show_page(self.processing)
         fade_in(self.processing, 220)
         self.cancel_button.setVisible(True)
         self.process_button.setEnabled(False)
@@ -2145,7 +2201,7 @@ class MainWindow(QMainWindow):
             self._set_status(
                 Status.READY, f"Cancelled \u2014 {len(done)} document(s) completed and kept"
             )
-            self.stack.setCurrentWidget(self.results if done else self.tabs)
+            self._show_page(self.results if done else self.tabs)
             if done:
                 self.results.show_results(self.batch.items, self.batch.output_folder)
             return
@@ -2158,11 +2214,11 @@ class MainWindow(QMainWindow):
         else:
             self._set_status(Status.VERIFIED, f"{len(done)} document(s) written and verified")
         self.results.show_results(self.batch.items, self.batch.output_folder)
-        self.stack.setCurrentWidget(self.results)
+        self._show_page(self.results)
         fade_in(self.results, 240)
 
     def _on_process_error(self, message: str) -> None:
-        self.stack.setCurrentWidget(self.tabs if self.tabs.count() else self.empty)
+        self._show_page(self.tabs if self.tabs.count() else self.empty)
         self.progress.setVisible(False)
         self.cancel_button.setVisible(False)
         self.process_button.setEnabled(True)
@@ -2225,7 +2281,7 @@ class MainWindow(QMainWindow):
             self.tabs.removeTab(index)
         self.tabs_by_item = {}
         self.batch.clear()
-        self.stack.setCurrentWidget(self.empty)
+        self._show_page(self.empty)
         self._refresh_queue()
         self._set_status(Status.IDLE, "Add documents to begin")
 

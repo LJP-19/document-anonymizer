@@ -1,3 +1,17 @@
+### What changed in 0.45.1
+
+**Light and dark mode.** A sun/moon button at the top right switches between a light and
+a dark look instantly, with a soft cross-fade. Your choice is remembered; until you pick
+one, the app follows your computer's setting.
+
+**Smoother motion.** Screens, view modes (Original / Redacted / Side by side) and final
+review cross-fade instead of snapping; the "Ask for a change" panel slides open and shut;
+a card glows briefly when you decide it; fades are a little softer. Slightly rounder
+corners throughout.
+
+**Fixed:** in a shorter window (or with the chat open) the review cards could be squeezed
+until their Redact / Keep / Edit buttons were cut off. The list now scrolls instead.
+
 ### What changed in 0.45.0
 
 **Ask for a change, in your own words.** A chat box - "Ask for a change" in the review

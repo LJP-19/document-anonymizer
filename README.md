@@ -71,6 +71,7 @@ What is implemented and covered by tests:
 | Apply to all occurrences: a caption-confirmed value replaced on every page, one pseudonym | done (0.44.0) |
 | Skip: ends the AI review and the re-check of the current document, keeps what was found | done |
 | Ask for a change: plain-language requests in review, final review and after the file is written ("change all X to John Doe", "black out all SSNs", "remove the anonymization on page 5", "page 4 has non-PII redacted, fix it", "re-check", "undo"); shown before applied, every occurrence unless pages are named, the downloaded AI model only translates unusual wording | done (0.45.0) |
+| Light / dark mode toggle (saved; follows the system until chosen) and smooth cross-fade / slide transitions | done (0.45.1) |
 | Client roster + pseudonym mapping workbook | done |
 | DOB, citizenship, birthplace, gender categories | done |
 | Name titles and suffixes (Jr, III, Dr) | done |

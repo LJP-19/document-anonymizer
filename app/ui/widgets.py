@@ -205,7 +205,9 @@ class DetectionCard(QFrame):
         self.setProperty("selected", "false")
         self.setCursor(Qt.PointingHandCursor)
         self.setFrameShape(QFrame.NoFrame)
-        self.setMinimumHeight(84)
+        # No fixed minimum: an explicit one overrides the card's own size hint, and
+        # a short list (window not tall, chat open) squeezed cards until their
+        # Redact / Keep / Edit row was cut off. The list scrolls instead.
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
 
         outer = QVBoxLayout(self)
