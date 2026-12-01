@@ -2889,3 +2889,21 @@ inputs are reported masked (hashes and shapes), never values.
   must START the engine (`llama_backend_init`) before accepting a version: a new release
   installed cleanly on the Windows runner and crashed on start (0xe06d7363), failing the
   0.44.2 build. The open-ended `>=0.3.16` is the last resort, not the first try.
+
+
+## 0.44.3: Skip never waits for the model (auditor._chat)
+
+Report (Mac, Largest 7B model): after Skip the window sat on "Stopping the AI review"
+with both panes unchanged. Not reproducible on this Linux CPU sandbox with the real
+7B model (abort landed in ~1 s, 36 targets, panes differ) - the abort callback is
+only guaranteed for CPU computation, and llama.cpp can hand prompt reading to Metal on
+Apple silicon even with n_gpu_layers=0. Root cause addressed, not the Mac-specific
+mechanism: Skip depended on the model noticing it. `_chat` now runs each call on its
+own daemon thread and waits for EITHER the answer OR the stop flag; on Skip it raises
+AnalysisStopped at once and the abandoned call finishes (aborted or not) in the
+background holding `_MODEL_LOCK`, so the next call never runs alongside it.
+`reset_model` closes a model only if it can take that lock without waiting.
+Tests (`tests/test_ai_never_holds_sure_pii.py`, a "deaf" model that ignores the
+abort): Skip returns in < 3 s, the whole analysis keeps every automatic redaction,
+and a later call waits for the abandoned one. Mutation-checked: the old `_chat` fails
+both Skip tests. Never call `create_chat_completion` anywhere but `_chat`.

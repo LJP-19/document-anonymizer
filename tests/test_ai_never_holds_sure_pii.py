@@ -133,3 +133,88 @@ def test_form_text_suggested_by_the_ai_never_reaches_the_review_list(baseline):
     listed = [c.text for c in s.decisions.awaiting_review(s.candidates) if c.text in junk]
     assert listed == [], f"form text from the AI is in the review list: {listed}"
     assert got == expected
+
+
+# -- 0.44.3: Skip must not wait for a model that ignores the stop signal ---------
+
+
+class _DeafAuditor(_HostileAuditor):
+    """A model whose computation does not notice llama.cpp's abort callback - what
+    a Mac can do when prompt reading runs on the GPU. Every call blocks until the
+    test releases it (minutes, for a real 7B model reading a page)."""
+
+    def __init__(self, everything: set):
+        super().__init__(everything)
+        import threading
+
+        self.release = threading.Event()
+        self.started = threading.Event()
+        self.entered = 0
+
+    def _chat(self, **kwargs):
+        self.entered += 1
+        self.started.set()
+        self.release.wait(60)
+        return super()._chat(**kwargs)
+
+    def audit(self, text, detected):
+        return auditor._chat(self, messages=[{"role": "user", "content": "VALUE: x"}])["choices"] and ([], [])
+
+
+def test_skip_returns_at_once_even_if_the_model_ignores_the_abort():
+    import threading
+    import time
+
+    fake = _DeafAuditor(set())
+    threading.Timer(0.3, auditor.request_stop).start()
+    t0 = time.monotonic()
+    with pytest.raises(auditor.AnalysisStopped):
+        auditor._chat(fake, messages=[])
+    assert time.monotonic() - t0 < 3, "Skip waited for the model call to finish"
+    fake.release.set()
+
+
+def test_skip_during_a_deaf_model_call_finishes_analysis_with_every_automatic_redaction(baseline):
+    """Reported on a Mac with the Largest model: after Skip the window sat on
+    'Stopping the AI review' with both panes unchanged."""
+    import threading
+    import time
+
+    texts, expected = baseline
+    fake = _DeafAuditor(texts)
+
+    def press_skip():
+        fake.started.wait(120)
+        time.sleep(0.2)
+        auditor.request_stop()
+
+    threading.Thread(target=press_skip, daemon=True).start()
+    t0 = time.monotonic()
+    try:
+        _s, got = _auto_redacted(True, fake)
+        elapsed = time.monotonic() - t0
+    finally:
+        fake.release.set()
+    assert fake.entered >= 1, "the model was never consulted - the test proves nothing"
+    assert elapsed < 55, f"analysis waited for the model ({elapsed:.0f}s) instead of honouring Skip"
+    assert expected - got == set(), f"Skip lost sure PII: {sorted(expected - got)[:8]}"
+
+
+def test_a_call_after_an_abandoned_one_waits_for_it_instead_of_running_alongside():
+    """llama.cpp is not safe to call twice at once on one model."""
+    import threading
+    import time
+
+    fake = _DeafAuditor(set())
+    auditor.request_stop()
+    with pytest.raises(auditor.AnalysisStopped):
+        auditor._chat(fake, messages=[])          # abandoned, still running
+    auditor.reset_stop()                            # the next document starts
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault("r", auditor._chat(fake, messages=[{"role": "user", "content": "VALUE: x"}])))
+    t.start()
+    time.sleep(0.5)
+    assert fake.entered == 1, "a second call ran while the abandoned one was still inside the model"
+    fake.release.set()
+    t.join(10)
+    assert fake.entered == 2 and "r" in result

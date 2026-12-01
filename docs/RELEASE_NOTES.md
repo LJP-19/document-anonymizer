@@ -1,3 +1,16 @@
+### What changed in 0.44.3
+
+**Skip AI review stops at once, on every machine.** Reported on a Mac with the
+Largest model: after pressing Skip the window stayed on "Stopping the AI review" and
+the original and redacted panes looked the same. The app used to wait for the model to
+notice the stop request, and on a Mac the model can do part of its work on the graphics
+chip, where that request is not guaranteed to be seen - so it finished its current page
+first, which with the Largest model can take minutes. Now the app stops waiting the
+moment you press Skip and finishes the document straight away with every automatic
+redaction; the abandoned model step ends on its own in the background. Tested with a
+model that ignores the stop request completely: analysis finished within seconds, with
+exactly the same automatic redactions as with the AI review off.
+
 ### What changed in 0.44.2
 
 Re-checked on real 108-page returns and on fictional returns with the AI review on

@@ -1034,11 +1034,16 @@ def reset_model() -> None:
             old = _auditor()
             llm = getattr(old, "_llm", None)
             old._llm = None
-            if llm is not None and hasattr(llm, "close"):
+            # A call abandoned by Skip may still be using it: never close a model
+            # under a running computation (and never block the window waiting).
+            # Unclosed, it is freed once that call drops its reference.
+            if llm is not None and hasattr(llm, "close") and _MODEL_LOCK.acquire(blocking=False):
                 try:
                     llm.close()
                 except Exception:  # noqa: BLE001 - freeing memory is best effort
                     pass
+                finally:
+                    _MODEL_LOCK.release()
     finally:
         _auditor.cache_clear()
 
@@ -1112,22 +1117,68 @@ class AnalysisStopped(Exception):
     """The user pressed Skip while a model call was running and it was aborted."""
 
 
+#: One model call at a time. A call abandoned by Skip may still be running when
+#: the next document's review starts; that one waits here (or is skipped too).
+_MODEL_LOCK = threading.Lock()
+
+#: How often a waiting analysis looks at the Skip flag.
+_STOP_POLL_SECONDS = 0.1
+
+
 def _chat(auditor, **kwargs):
     """Every model call goes through here. An abort caused by Skip becomes
     AnalysisStopped; any OTHER failure is left alone (a real error must not be
-    mistaken for the user's request)."""
-    try:
-        return auditor._llm.create_chat_completion(**kwargs)
-    except RuntimeError as exc:
-        if not _stop.is_set():
-            raise
-        try:
-            # The aborted call may have left the model mid-evaluation; start the
-            # next one from a clean slate rather than trust a half-built state.
-            auditor._llm.reset()
-        except Exception:  # noqa: BLE001
-            pass
-        raise AnalysisStopped() from exc
+    mistaken for the user's request).
+
+    Skip must never depend on the model noticing it (0.44.3). llama.cpp's abort
+    callback stops a CPU computation within milliseconds, but nothing guarantees
+    it for work llama.cpp hands to a GPU backend - and on Apple silicon it can
+    hand prompt reading to Metal even with no layers offloaded. Reported on a
+    Mac with the Largest model: after Skip the window sat on "Stopping the AI
+    review" with both panes unchanged. So the call runs on its own thread and
+    the analysis waits for EITHER the answer OR the Skip flag: on Skip it moves
+    on at once and the abandoned call ends (aborted or finished) in the
+    background, holding the model lock until it does.
+    """
+    llm = auditor._llm
+    outcome: dict = {}
+    done = threading.Event()
+
+    def call() -> None:
+        with _MODEL_LOCK:
+            try:
+                if _stop.is_set() and "acquired_late" in outcome:
+                    # Skipped while waiting for an abandoned call: never start.
+                    raise AnalysisStopped()
+                outcome["result"] = llm.create_chat_completion(**kwargs)
+            except BaseException as exc:  # noqa: BLE001 - handed to the caller
+                outcome["error"] = exc
+                if isinstance(exc, RuntimeError) and _stop.is_set():
+                    try:
+                        # The aborted call may have left the model mid-evaluation;
+                        # start the next one from a clean slate.
+                        llm.reset()
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                done.set()
+
+    if _MODEL_LOCK.locked():
+        outcome["acquired_late"] = True
+    worker = threading.Thread(target=call, name="ai-model-call", daemon=True)
+    worker.start()
+    while not done.wait(_STOP_POLL_SECONDS):
+        if _stop.is_set():
+            log.info("Skip pressed: not waiting for the model call in progress")
+            raise AnalysisStopped()
+    error = outcome.get("error")
+    if error is None:
+        return outcome["result"]
+    if isinstance(error, AnalysisStopped):
+        raise AnalysisStopped()
+    if isinstance(error, RuntimeError) and _stop.is_set():
+        raise AnalysisStopped() from error
+    raise error
 
 
 def _wait_text(seconds: float) -> str:
