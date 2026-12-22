@@ -72,6 +72,8 @@ What is implemented and covered by tests:
 | Skip: ends the AI review and the re-check of the current document, keeps what was found | done |
 | Ask for a change: plain-language requests in review, final review and after the file is written ("change all X to John Doe", "black out all SSNs", "remove the anonymization on page 5", "page 4 has non-PII redacted, fix it", "re-check", "undo"); shown before applied, every occurrence unless pages are named, the downloaded AI model only translates unusual wording | done (0.45.0) |
 | Light / dark mode toggle (saved; follows the system until chosen) and smooth cross-fade / slide transitions | done (0.45.1) |
+| Long files: model answers reused for repeated text (same decisions, ~1.8x faster on 108-page returns) | done (0.46.0) |
+| Statements and letters: mailing blocks, same-row captions, plain-text table headers | done (0.46.0) |
 | Client roster + pseudonym mapping workbook | done |
 | DOB, citizenship, birthplace, gender categories | done |
 | Name titles and suffixes (Jr, III, Dr) | done |

@@ -73,12 +73,19 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=str(ROOT / "build" / "forms_benchmark"))
     ap.add_argument("--json")
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--corpus", choices=("forms", "statements"), default="forms",
+                    help="forms: the return itself; statements: 1099s, bank/RSU statements, letters")
     ap.add_argument("--default-decisions", action="store_true",
                     help="use the app's own default decisions (held items stay unapplied) instead of --accept-all")
     args = ap.parse_args(argv)
 
     out_dir = Path(args.out).resolve()
-    corpus = build_all(out_dir / "inputs")
+    if args.corpus == "statements":
+        from benchmark.statements_corpus import build_all as build_statements
+
+        corpus = build_statements(out_dir / "inputs")
+    else:
+        corpus = build_all(out_dir / "inputs")
     results = {}
     total = None
     for name, (path, items) in corpus.items():

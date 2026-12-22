@@ -3309,3 +3309,69 @@ def test_a_carried_over_name_typed_company_is_the_person():
                          start=st, end=st + 4, confidence=0.9, source=Source.COVERAGE,
                          evidence=[Evidence(Source.GROUP, "value of the labelled field 'Employer's name'", 0.9)])
     assert _retype_known_name_components([person, labelled])[1].pii_type is PiiType.ORG_PRIVATE
+
+
+# --- 0.46.0: speed on long documents without changing any decision ----------
+
+def test_text_folding_is_memoised_and_cannot_be_changed_by_a_caller():
+    """fold_with_map ran ~5 million character folds on a 117-page return (30 s of
+    a 30 s rules-only analysis). It is cached now; the map is a tuple so one
+    caller cannot corrupt the answer another caller gets."""
+    from app.detection.textnorm import find_occurrences, fold, fold_with_map
+
+    first = fold_with_map("José Núñez-O’Reilly")
+    assert isinstance(first[1], tuple)
+    assert fold_with_map("José Núñez-O’Reilly") is first
+    assert fold("JOSE NUNEZ OREILLY") == first[0].strip()
+    assert find_occurrences("Paid to José Núñez-O’Reilly today", "jose nunez oreilly") == [(8, 27)]
+
+
+def test_the_transformer_reads_each_block_text_once_per_pipeline(tmp_path):
+    """A repeated block (running header, the second pass re-reading unchanged
+    text) reuses the pipeline's earlier answer; a different pipeline object
+    never shares it - a test's stand-in must not inherit the real model's hits."""
+    from app.detection.ner import _entities
+
+    class FakeEnt:
+        def __init__(self, text, start, end):
+            self.text, self.start_char, self.end_char, self.label_ = text, start, end, "PERSON"
+
+    class FakeNlp:
+        def __init__(self, label):
+            self.calls, self.label = 0, label
+
+        def __call__(self, text):
+            self.calls += 1
+            ent = FakeEnt(text[:7], 0, 7)
+            ent.label_ = self.label
+            return type("D", (), {"ents": [ent]})()
+
+    a, b = FakeNlp("PERSON"), FakeNlp("ORG")
+    text = "Marisol Etxeberria called about the refund."
+    assert _entities(a, text) == _entities(a, text) == (("PERSON", 0, 7, "Marisol"),)
+    assert a.calls == 1
+    assert _entities(b, text) == (("ORG", 0, 7, "Marisol"),)
+    assert b.calls == 1
+    _entities(a, text + " Again.")
+    assert a.calls == 2
+
+
+def test_gliner_reuses_the_answer_for_an_identical_window():
+    from app.detection.gliner import GlinerDetector, Span
+
+    det = GlinerDetector()
+    det._session = object()               # "loaded"; _predict_uncached is stubbed
+    calls = []
+
+    def fake(words, labels):
+        calls.append(tuple(words))
+        return [Span(0, 0, "person", 0.9)]
+
+    det._predict_uncached = fake
+    words = ["Odalys", "Verhoeven", "account", "7741"]
+    first = det.predict(words)
+    first.append("caller changed its own list")
+    assert det.predict(words) == [Span(0, 0, "person", 0.9)]
+    assert len(calls) == 1
+    det.predict(words + ["more"])
+    assert len(calls) == 2

@@ -923,20 +923,53 @@ def _retype_known_name_components(candidates: list) -> list:
     return out
 
 
+_SALUTATION = re.compile(r"^(?:dear|hi|hello|attn|attention)\b[:,]?\s+", re.I)
+_JOINED_NAMES = re.compile(r"\s+(?:and|&)\s+", re.I)
+
+
 def _trim_honorifics(candidates: list) -> list:
     """"Dr." / "Mr." in front of a name is not identity; redacting it removes
-    meaning ("Dr. X said") and protects nobody. The span starts at the name."""
+    meaning ("Dr. X said") and protects nobody. The span starts at the name.
+
+    A salutation is not part of the name either: spaCy read "Dear Priyanka and
+    Anselm" as ONE person (statements corpus, 0.46.0), which no confirmed name
+    matched, so both first names were held. "Dear" is dropped, and a span that
+    is two names joined by "and"/"&" becomes one candidate per name."""
     from dataclasses import replace
+
+    from .heuristics import FORM_VOCABULARY
 
     out = []
     for c in candidates:
-        if c.pii_type is PiiType.PERSON and c.source is not Source.MANUAL:
-            m = _HONORIFIC.match(c.text)
+        if c.pii_type is not PiiType.PERSON or c.source is Source.MANUAL or c.line is None:
+            out.append(c)
+            continue
+        for pattern in (_SALUTATION, _HONORIFIC):
+            m = pattern.match(c.text)
             if m and m.end() < len(c.text):
                 start = c.start + m.end()
-                rect = c.line.rect_for(start, c.end) if c.line is not None else None
+                rect = c.line.rect_for(start, c.end)
                 if rect is not None:
                     c = replace(c, text=c.text[m.end():], start=start, rect=rect)
+        parts = _JOINED_NAMES.split(c.text)
+        if len(parts) == 2 and all(
+                p and p[0].isupper() and not any(w.lower().strip(".,") in FORM_VOCABULARY for w in p.split())
+                for p in parts):
+            pieces = []
+            cursor = 0
+            for piece in parts:
+                offset = c.text.index(piece, cursor)
+                cursor = offset + len(piece)
+                start, end = c.start + offset, c.start + offset + len(piece)
+                rect = c.line.rect_for(start, end)
+                if rect is None:
+                    pieces = []
+                    break
+                pieces.append(replace(c, text=piece, start=start, end=end, rect=rect,
+                                      evidence=list(c.evidence)))
+            if pieces:
+                out.extend(pieces)
+                continue
         out.append(c)
     return out
 
@@ -957,7 +990,9 @@ def _type_from_table_columns(doc, candidates: list, ruleset) -> list:
     # field-group logic, and treating it as a column header made it claim
     # unrelated values further down the page.
     per_line: dict[tuple, list] = {}
+    all_on_line: dict[tuple, list] = {}
     for label in labels:
+        all_on_line.setdefault(label.line.key(), []).append(label)
         if label.non_pii or len(label.expected_types) != 1:
             continue
         per_line.setdefault(label.line.key(), []).append(label)
@@ -967,7 +1002,9 @@ def _type_from_table_columns(doc, candidates: list, ruleset) -> list:
         Nationality: Brazil" also has two labels on one line, but it is a row of
         key-value pairs; treating it as a header typed every value below it as a date
         of birth ("Badge no. 77231" became a DOB)."""
-        ordered = sorted(line_labels, key=lambda lb: lb.start)
+        # Every caption on the line separates cells, the non-PII ones too
+        # ("Employee name | SSN | Salary": "Salary" is a column, not a value).
+        ordered = sorted(all_on_line.get(line_labels[0].line.key(), line_labels), key=lambda lb: lb.start)
         text = ordered[0].line.text
         for position, lb in enumerate(ordered):
             gap_end = ordered[position + 1].start if position + 1 < len(ordered) else len(text)
@@ -1005,6 +1042,8 @@ def _type_from_table_columns(doc, candidates: list, ruleset) -> list:
     if not headers:
         return candidates
 
+    candidates = candidates + _person_cells_under_headers(doc, candidates, headers, confirm_only)
+
     for candidate in candidates:
         if candidate.source is Source.MANUAL:
             continue
@@ -1039,6 +1078,67 @@ def _type_from_table_columns(doc, candidates: list, ruleset) -> list:
             candidate.pii_type = expected
             break
     return candidates
+
+
+#: Rows below a single-line header row that its columns may type.
+TABLE_MAX_ROWS = 40
+
+
+def _person_cells_under_headers(doc, candidates: list, headers: dict, confirm_only: set) -> list:
+    """Name cells of a plain-text table that no model proposed.
+
+    "Employee name   SSN   Salary" over "John Smith   123-45-6789   $85,000":
+    neither spaCy nor GLiNER tags the name in a whitespace-aligned row, so the
+    column header was the only witness and it was never asked. Only a header row
+    extracted as ONE line counts (side-by-side form captions, `confirm_only`, may
+    never create anything), only PERSON columns, only a name-shaped cell with no
+    form word, starting under its header, in a row of the same cell layout."""
+    from .heuristics import FORM_VOCABULARY, looks_like_person
+    from .labels import text_cells
+
+    covered: dict = {}
+    for c in candidates:
+        if c.line is not None:
+            covered.setdefault(c.line.key(), []).append((c.start, c.end))
+    out: list = []
+    for page in doc.pages:
+        page_headers = [h for h in headers.get(page.number, []) if id(h) not in confirm_only]
+        by_line: dict = {}
+        for h in page_headers:
+            by_line.setdefault(h.line.key(), []).append(h)
+        for row in by_line.values():
+            person_cols = [h for h in row if h.expected_types == [PiiType.PERSON]]
+            if not person_cols:
+                continue
+            header_line = row[0].line
+            height = max(header_line.bbox[3] - header_line.bbox[1], 1.0)
+            below = sorted((ln for ln in page.lines
+                            if ln.bbox[1] > header_line.bbox[1] + 0.5 * height
+                            and ln.bbox[1] - header_line.bbox[3] <= TABLE_MAX_ROWS * height),
+                           key=lambda ln: ln.bbox[1])
+            for line in below:
+                cells = text_cells(line.text)
+                if len(cells) < 2:
+                    break                     # the table ended
+                for header in person_cols:
+                    for start, end in cells:
+                        rect = line.rect_for(start, end)
+                        if rect is None or abs(rect[0] - header.rect[0]) > 6.0:
+                            continue
+                        text = line.text[start:end]
+                        if any(s0 < end and start < e0 for s0, e0 in covered.get(line.key(), [])):
+                            continue
+                        words = [w.lower().strip(".,") for w in text.split()]
+                        if (not looks_like_person(text)[0] or any(w in FORM_VOCABULARY for w in words)
+                                or any(ch.isdigit() for ch in text)):
+                            continue
+                        out.append(Candidate(
+                            pii_type=PiiType.PERSON, text=text, page_no=page.number, rect=rect,
+                            line=line, start=start, end=end, confidence=0.8, source=Source.GROUP,
+                            evidence=[Evidence(Source.GROUP, f"cell under the '{header.text}' column", 0.6)],
+                        ))
+                        covered.setdefault(line.key(), []).append((start, end))
+    return out
 
 
 def _left_aligned_in_column(candidate, header, page_headers) -> bool:
@@ -1280,6 +1380,10 @@ def _complete_partial_lines(candidates: list, labels: list) -> list:
         "on", "in", "at", "to", "from", "with", "by", "for", "of", "about",
         "follow", "following", "visit", "see", "call", "email", "text",
         "our", "your", "his", "her", "their", "my", "its",
+        # Salutations and closings: "Dear Priyanka and Anselm," was widened back
+        # over "Dear" after the salutation had been trimmed off (0.46.0).
+        "dear", "hi", "hello", "attn", "attention", "sincerely", "regards", "thanks",
+        "cc",
     }
 
     label_spans: dict[tuple, list[tuple[int, int]]] = {}
@@ -1734,6 +1838,12 @@ def analyse(
     from ..decisions.authorization import annotate_label_binding
 
     annotate_label_binding(candidates, groups)
+    # A person's mailing block (name / street / city-state-ZIP stacked under one
+    # left edge) confirms itself the way a caption does - statements and letters
+    # print the client's address with no caption at all.
+    from .mailing_block import confirm_mailing_blocks
+
+    confirm_mailing_blocks(doc, candidates, document_form_styles)
     # Strict PII-only: a proposal nothing corroborates is held for review.
     candidates, held = hold_unconfirmed_proposals(candidates)
     # Apply to all occurrences: a value its label confirmed anywhere is that value

@@ -8,6 +8,7 @@
       "has_detector": true,
       "label_patterns": [
         "((principal )?business (activity )?code(",
+        "(member|membership|client|customer)\\s*(n",
         "(account|acct)[\\s.]*(number|no\\.?|#|id)"
       ],
       "presidio": false,

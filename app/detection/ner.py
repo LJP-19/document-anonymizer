@@ -8,6 +8,8 @@ per-line rectangles through the block offset map.
 from __future__ import annotations
 
 import logging
+import weakref
+from collections import OrderedDict
 from functools import lru_cache
 import re
 from typing import Optional
@@ -137,11 +139,11 @@ def detect_ner(
             if _fully_covered_or_no_letters(block, text, page_covered):
                 skipped_blocks += 1
                 continue
-            for ent in nlp(text).ents:
-                pii_type = LABEL_MAP.get(ent.label_)
+            for label, ent_start_char, ent_end_char, ent_text in _entities(nlp, text):
+                pii_type = LABEL_MAP.get(label)
                 if pii_type is None:
                     continue
-                if pii_type is PiiType.PERSON and _implausible_person(ent.text):
+                if pii_type is PiiType.PERSON and _implausible_person(ent_text):
                     continue
                 # Trim incidental whitespace from the entity's own boundary
                 # before mapping to geometry. en_core_web_trf's tokenizer can
@@ -152,8 +154,6 @@ def detect_ner(
                 # mapping and cost a real detection. The model's own
                 # confidence in what text is the entity is unaffected; only
                 # the whitespace at its edges is not part of it.
-                ent_start_char = ent.start_char
-                ent_end_char = ent.end_char
                 while ent_start_char < ent_end_char and text[ent_start_char].isspace():
                     ent_start_char += 1
                 while ent_end_char > ent_start_char and text[ent_end_char - 1].isspace():
@@ -172,7 +172,7 @@ def detect_ner(
                             end=end,
                             confidence=BASE_CONFIDENCE.get(pii_type, 0.6),
                             source=Source.NER,
-                            evidence=[Evidence(Source.NER, f"spaCy {ent.label_}", 0.6)],
+                            evidence=[Evidence(Source.NER, f"spaCy {label}", 0.6)],
                             needs_review=pii_type is not PiiType.PERSON,
                             review_reason="" if pii_type is PiiType.PERSON else "location entity outside a labelled address group",
                         )
@@ -184,6 +184,39 @@ def detect_ner(
             "region a name/org model could not usefully improve"
         )
     return out, warnings
+
+
+#: Entities per (pipeline, block text). The transformer is the slowest step in
+#: analysis, and on a long return the same block text is met again and again:
+#: running headers, form wording repeated on every page, and above all the
+#: second pass, which re-reads the transformed document - every block that held
+#: no replacement is byte-identical to one already read. The model is a pure
+#: function of its input text, so a cached answer is exactly the answer a new
+#: call would give. Bounded so a very long batch cannot grow it without limit.
+_ENTITY_CACHES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_ENTITY_CACHE_MAX = 50_000
+
+
+def _entities(nlp, text: str) -> tuple:
+    """(label, start_char, end_char, text) for every entity spaCy finds.
+
+    The cache belongs to the pipeline object itself (weakly held), so a test's
+    stand-in pipeline never shares answers with the real one."""
+    try:
+        cache = _ENTITY_CACHES.setdefault(nlp, OrderedDict())
+    except TypeError:                     # not weak-referenceable: no cache
+        cache = None
+    if cache is not None:
+        hit = cache.get(text)
+        if hit is not None:
+            cache.move_to_end(text)
+            return hit
+    found = tuple((ent.label_, ent.start_char, ent.end_char, ent.text) for ent in nlp(text).ents)
+    if cache is not None:
+        cache[text] = found
+        if len(cache) > _ENTITY_CACHE_MAX:
+            cache.popitem(last=False)
+    return found
 
 
 def _fully_covered_or_no_letters(block, text: str, page_covered: set) -> bool:

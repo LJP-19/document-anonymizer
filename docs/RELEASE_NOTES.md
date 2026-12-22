@@ -1,3 +1,33 @@
+### What changed in 0.46.0
+
+**Faster on long files, same results.** Analysis of a 108-page return went from about
+3.5 minutes to about 2 minutes on the test machine (4 cores), and a repetitive 117-page
+file from 85 s to 24 s. Nothing is skipped: text the AI models have already read (a
+running header, a page repeated in a packet, and especially the re-check, which re-reads
+every unchanged block) is answered from memory instead of being read again. The
+decisions were compared value by value, old version against new, on three real
+108-page returns and eight test files: identical.
+
+**Statements, letters and 1099s are anonymized much more completely.** A test set of a
+brokerage 1099, a bank statement, an RSU release, an engagement letter and an e-file
+authorization went from 23 to 68 of 73 identity words replaced, with no other word
+changed. What changed:
+
+* A client's mailing block - name, street, city/state/ZIP stacked at one left edge, as
+  printed on every statement and letter - now counts as confirmation on its own, the way
+  a caption does. A block whose first line is not a person (the bank's own address, a
+  payer, an agency) is never treated this way.
+* Captions such as "Email:", "Phone:", "Member number:" bind a value further to the
+  right on the same row (statement layout).
+* New captions: Participant, Account holder, Joint owner, Member number, Client number.
+* "Dear Priyanka and Anselm," is two first names - "Dear" is no longer read as part of
+  a name.
+* A plain-text table header ("Employee name   SSN   Salary") types its columns, and
+  names in the name column are found even when no AI model recognises them.
+
+Still held for review (listed, left readable until you decide): a company under a bare
+"Company:" caption, and a signature name with no caption.
+
 ### What changed in 0.45.1
 
 **Light and dark mode.** A sun/moon button at the top right switches between a light and

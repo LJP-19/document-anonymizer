@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Optional
 
 _HYPHENS = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
@@ -28,6 +29,7 @@ _TRANSLIT = {
 }
 
 
+@lru_cache(maxsize=None)
 def _fold_char(ch: str) -> str:
     if ch in _HYPHENS:
         return " "
@@ -42,9 +44,15 @@ def _fold_char(ch: str) -> str:
     return "".join(out)
 
 
-def fold_with_map(text: str) -> tuple[str, list[int]]:
+@lru_cache(maxsize=65536)
+def fold_with_map(text: str) -> tuple[str, tuple[int, ...]]:
     """A comparison copy of `text` plus, for every character of it, the index of
-    the ORIGINAL character it came from."""
+    the ORIGINAL character it came from.
+
+    Memoised: the same line text is folded by many passes (propagation, apply to
+    all, search, leftovers) and on a 100+ page return this pure-Python loop was
+    called millions of times. The map is a tuple so a cached result cannot be
+    changed by a caller."""
     chars: list[str] = []
     mapping: list[int] = []
     for index, ch in enumerate(text):
@@ -54,7 +62,7 @@ def fold_with_map(text: str) -> tuple[str, list[int]]:
                 continue
             chars.append(piece)
             mapping.append(index)
-    return "".join(chars), mapping
+    return "".join(chars), tuple(mapping)
 
 
 def fold(text: str) -> str:

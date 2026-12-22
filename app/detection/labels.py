@@ -262,6 +262,10 @@ def _labels_in_line(line: Line, rs: RuleSet) -> list[LabelRegion]:
     if _carries_a_value(text):
         return out
 
+    header = _header_row_cells(line, rs)
+    if header:
+        return header
+
     matched = _match_label(text, rs)
     if matched is not None:
         expects, non_pii, unknown = matched
@@ -282,6 +286,43 @@ def _labels_in_line(line: Line, rs: RuleSet) -> list[LabelRegion]:
                     unknown=unknown,
                 )
             )
+    return out
+
+
+_CELL_GAP = re.compile(r"\S+(?: \S+)*")
+
+
+def text_cells(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each cell of a line whose cells are separated by runs of
+    two or more spaces - how a plain-text table row is extracted."""
+    return [(m.start(), m.end()) for m in _CELL_GAP.finditer(text.replace("\t", "  "))]
+
+
+def _header_row_cells(line: Line, rs: RuleSet) -> list[LabelRegion]:
+    """A table header extracted as ONE line: "Employee name     SSN     Salary".
+
+    Matched as a whole, the line was one unrecognised caption, so no column was
+    typed and the names in the table were never found (golden benchmark,
+    table_column_typing - neither model tags a name in a whitespace-aligned row).
+    Every cell must itself be a recognised caption (typed or non-PII) and at
+    least one must name an identity, so a sentence never becomes a header."""
+    cells = text_cells(line.text)
+    if len(cells) < 2:
+        return []
+    out: list[LabelRegion] = []
+    for start, end in cells:
+        cell = line.text[start:end]
+        matched = _match_label(cell, rs)
+        if matched is None or matched[2]:
+            return []
+        expects, non_pii, _unknown = matched
+        rect = line.rect_for(start, end)
+        if rect is None:
+            return []
+        out.append(LabelRegion(text=cell, line=line, start=start, end=end, rect=rect,
+                               expected_types=expects, non_pii=non_pii, unknown=False))
+    if not any(lb.expected_types and not lb.non_pii for lb in out):
+        return []
     return out
 
 

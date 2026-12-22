@@ -2961,3 +2961,47 @@ written file, model validation), 2 GUI tests in test_gui_smoke.py.
   minimise/open, saved as settings "chat_collapsed") + a borderless bubble transcript +
   ONE QLineEdit. The owner read the old bordered transcript with grey intro text as a
   second input field; a test pins "exactly one QLineEdit, transcript read-only".
+
+## 0.46.0: speed without changing a decision; statements and letters
+
+Speed (measured on the CI stack, 4 cores; decisions compared value by value against
+the previous version - identical on 3 real 108-page returns and 8 synthetic files):
+- `textnorm.fold_with_map` / `_fold_char` are memoised (the map is a TUPLE so a caller
+  cannot corrupt the cached answer). Rules-only analysis of a 117-page file: 30 s -> 12 s.
+- `ner._entities` caches spaCy's answer per (pipeline object, block text), weakly keyed
+  on the pipeline so a test's stand-in never shares the real model's answers.
+  `GlinerDetector.predict` caches per (words, labels, threshold, width). Both models are
+  pure functions of their input; the second pass re-reads every unchanged block.
+  Real 108-page returns: ~215 s -> ~122 s. Still the cost: spaCy trf (~70%), GLiNER.
+- `nlp.pipe` batching was re-measured on 400 real blocks: identical entities, no gain
+  (19.7 s vs 18.4 s at bs=8, slower at 32). Not used. Do not quantize either model: it
+  changes outputs.
+- When timing against an old checkout, use a FRESH process per file: the caches make a
+  later file in the same process look faster than it is.
+
+Accuracy (benchmark/statements_corpus.py, tests/test_statements.py; 23 -> 68 of 73
+identity words, 0 non-PII changed):
+- `detection/mailing_block.py`: a person's mailing block (1-3 person-only lines, then
+  1-2 lines fully matched by street/po_box, then a line fully matched by
+  city_state_zip, one left edge, normal spacing) sets `label_confirmed` with evidence,
+  and settles DETECTOR doubts only. A block whose first line is not a person (company
+  words, no PERSON candidate) confirms NOTHING - institution addresses are public. Runs
+  right after `annotate_label_binding`, before the hold. Never relax the "person line"
+  or "deterministic address lines" requirement.
+- `groups._row_value_max_gap`: a caption ending in its own colon binds the nearest
+  same-row value up to 160 pt away (80 pt otherwise) - statement layout.
+- Captions: participant, account holder, joint/co-owner (a bare "Owner" stays
+  unrecognised - "Owner's equity" is a balance-sheet line); member/client/customer
+  number -> ACCOUNT_ID.
+- `_trim_honorifics` also drops salutations (Dear/Hi/Hello/Attn) and splits "X and Y" /
+  "X & Y" PERSON spans into two candidates; it runs on second-pass findings too
+  (session.run_second_pass). ENGLISH_FUNCTION_WORDS has the salutations, or widening
+  grows the span back over "Dear".
+- `labels._header_row_cells`: a one-line table header whose every 2+-space cell is a
+  recognised caption becomes one label per cell; `_type_from_table_columns` counts
+  non-PII captions as cell separators, and `_person_cells_under_headers` creates PERSON
+  candidates for name-shaped cells under a PERSON column (single-line headers only,
+  never `confirm_only` side-by-side form captions). Golden benchmark: 1 -> 0 of 18 docs
+  with a miss.
+- Still held by design: a company under a bare "Company:" (issuer or employer -
+  ambiguous), an uncaptioned signature name.

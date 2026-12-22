@@ -232,7 +232,13 @@ class AnonymizationSession:
                 + ("; ..." if len(faults) > 3 else "")
             )
         existing = {(c.page_no, c.rect) for c in self.detection.candidates}
-        added = [f for f in result.findings if (f.page_no, f.rect) not in existing]
+        # Same span hygiene as the main pass: "Dear Priyanka and Anselm" is two
+        # first names, not one person called "Dear ...".
+        from .detection.engine import _trim_honorifics
+
+        existing_ids = {c.id for c in self.detection.candidates}
+        added = [f for f in _trim_honorifics(result.findings)
+                 if (f.page_no, f.rect) not in existing and f.id not in existing_ids]
         if added:
             # The financial guard runs inside analyse()'s own pipeline
             # multiple times, but a second-pass finding is added AFTER

@@ -309,7 +309,7 @@ labels:
     expects: [PERSON, ADDRESS, POSTAL_CODE]
   - pattern: 'name[, ]+(and )?address'
     expects: [PERSON, ADDRESS]
-  - pattern: '(responsible party|authorized signer|managing member|general partner|trustee|executor|fiduciary|beneficiary|principal officer|policyholder|policy owner|named insured|primary insured|subscriber|plan participant|recipient|payee|annuitant|grantor|settlor|decedent|ward|next of kin|contract holder|account owner|policy holder|employee|(ordering|referring|attending|treating|primary care) (provider|physician|doctor)|physician|patient)'
+  - pattern: '(responsible party|authorized signer|managing member|general partner|trustee|executor|fiduciary|beneficiary|principal officer|policyholder|policy owner|named insured|primary insured|subscriber|plan participant|recipient|payee|annuitant|grantor|settlor|decedent|ward|next of kin|contract holder|account owner|policy holder|employee|participant|(primary |joint |secondary )?account holder|(primary|joint|co) ?-?(owner|holder)|(ordering|referring|attending|treating|primary care) (provider|physician|doctor)|physician|patient)'
     expects: [PERSON]
   # 'business name' and 'employer name' are the COMPANY, not a person; they
   # are matched by the ORG_PRIVATE rules above and must not be claimed here.
@@ -378,6 +378,10 @@ labels:
     expects: [POLICY_NUMBER]
   - pattern: '(member|subscriber|patient) id'
     expects: [MEMBER_ID]
+  # A credit union's "Member number" and a firm's "Client/Customer number" are
+  # the person's account with that institution (statements, 0.46.0).
+  - pattern: '(member|membership|client|customer)\s*(number|no\.?|#)'
+    expects: [ACCOUNT_ID]
   - pattern: '(employee|personnel|payroll|badge) (id|number|no\.?|#)'
     expects: [EMPLOYEE_ID]
   # W-2 box d: the employer's control number for THIS employee's form - a

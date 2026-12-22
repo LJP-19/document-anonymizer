@@ -200,6 +200,20 @@ def _values_above_caption(label, lines_by_page, label_keys, claimed, styles):
 ROW_CELL_MAX_GAP = 120.0
 
 
+#: How far right of its caption a same-row value may start (Case C).
+ROW_VALUE_MAX_GAP = 80.0
+#: ...when the caption ends with its own colon. Statements set short captions
+#: ("Email:", "Phone:", "Member number:") in a narrow column and the values in a
+#: column 85-150 pt to the right; at 80 pt every such value was left unbound
+#: and held (statements corpus, 0.46.0). The colon says the caption is complete
+#: and its value follows; the value must still be the NEAREST line on the row.
+ROW_VALUE_MAX_GAP_COLON = 160.0
+
+
+def _row_value_max_gap(line) -> float:
+    return ROW_VALUE_MAX_GAP_COLON if line.text.rstrip().endswith(":") else ROW_VALUE_MAX_GAP
+
+
 def _row_continuation(label, value_lines, inline_span, lines_by_page, label_keys, claimed, styles):
     """The further cells of a row whose caption bound its FIRST cell (Case C).
 
@@ -388,7 +402,7 @@ def _value_lines_for(
             # W-2, 208 pt tall) sits "on" every row it crosses.
             tall = nearest.height > 2.5 * max(line.height, 1.0)
             if (not tall and not _same_template(nearest, line) and not _BOX_CAPTION.match(nearest.text)
-                    and nearest.bbox[0] - label_x1 <= 80.0
+                    and nearest.bbox[0] - label_x1 <= _row_value_max_gap(line)
                     and nearest.key() not in label_keys
                     and nearest.key() not in claimed
                     and line_style(nearest) != line_style(line)

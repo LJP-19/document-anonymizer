@@ -17,6 +17,7 @@ detection, rather than being left to regex alone.
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 import logging
 from dataclasses import dataclass
 from functools import lru_cache
@@ -95,6 +96,10 @@ class GlinerDetector:
         self._session = None
         self._tokenizer = None
         self._max_width = 12
+        #: (words, labels, threshold) -> spans. The model is a pure function of
+        #: its input, and windows repeat on long returns (identical schedules,
+        #: continuation pages, boilerplate). Bounded; cleared never needed.
+        self._cache: "OrderedDict[tuple, tuple]" = OrderedDict()
 
     # -- loading -----------------------------------------------------------
 
@@ -171,6 +176,20 @@ class GlinerDetector:
         labels = labels or LABEL_LIST
         if not words:
             return []
+        key = (tuple(words), tuple(labels), self.threshold, self._max_width)
+        hit = self._cache.get(key)
+        if hit is not None:
+            self._cache.move_to_end(key)
+            return list(hit)
+        spans = self._predict_uncached(words, labels)
+        self._cache[key] = tuple(spans)
+        if len(self._cache) > 20_000:
+            self._cache.popitem(last=False)
+        return spans
+
+    def _predict_uncached(self, words: list[str], labels: list[str]) -> list[Span]:
+        import numpy as np
+
         encoded, words_mask = self._encode(words, labels)
         logits = self._session.run(
             None,
